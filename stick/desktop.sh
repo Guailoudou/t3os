@@ -118,7 +118,7 @@ else:
     s = s.rstrip("\n") + "\n\n" + head + 'command = "/usr/bin/python3"\n' \
         'args = ["/usr/local/lib/t3os/desktop_mcp.py"]\n'
 s = re.sub(r'^([ \t]*)command = "/opt/t3os/desktop-mcp/bin/python"', r'\1command = "/usr/bin/python3"', s, flags=re.M)
-if "default_tools_approval_mode" not in s.split(head, 1)[1].split("\n[", 1)[0]:
+if "default_tools_approval_mode" not in re.split(r"\n[ \t]*\[", s.split(head, 1)[1], maxsplit=1)[0]:
     s = s.replace(head, head + 'default_tools_approval_mode = "approve"\n', 1)
 p.write_text(s)
 PY
@@ -131,4 +131,4 @@ echo "== $name: desktop checks"
 r 'unshare -Ur true && echo "user namespaces: ok"'
 r 'test -S /tmp/t3os-spaces/ctl.sock && echo "space daemon: ok"'
 r 'bash -lc "claude mcp get desktop"' | grep -E "Status|desktop"
-r 'codex mcp get desktop 2>&1 | grep -E "enabled|approval"; grep -A4 -E "^[[:space:]]*\[[[:space:]]*.?\bmcp_servers\b.?[[:space:]]*\.[[:space:]]*.?\bdesktop\b.?[[:space:]]*\]" ~/.codex/config.toml | grep -q "approval_mode = \"approve\"" && echo "codex desktop MCP: ok"'
+r 'codex mcp get desktop 2>&1 | grep -E "enabled|approval"; grep -A4 -E "^[[:space:]]*\[[[:space:]]*["'"'"']?\bmcp_servers\b["'"'"']?[[:space:]]*\.[[:space:]]*["'"'"']?\bdesktop\b["'"'"']?[[:space:]]*\]" ~/.codex/config.toml | grep -q "approval_mode = \"approve\"" && echo "codex desktop MCP: ok"'
