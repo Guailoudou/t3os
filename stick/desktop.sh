@@ -118,7 +118,32 @@ else:
     s = s.rstrip("\n") + "\n\n" + head + 'command = "/usr/bin/python3"\n' \
         'args = ["/usr/local/lib/t3os/desktop_mcp.py"]\n'
 s = re.sub(r'^([ \t]*)command = "/opt/t3os/desktop-mcp/bin/python"', r'\1command = "/usr/bin/python3"', s, flags=re.M)
-if "default_tools_approval_mode" not in re.split(r"\n[ \t]*\[", s.split(head, 1)[1], maxsplit=1)[0]:
+# The desktop section ends at the next table header, indented or not, but a
+# bracket line inside a multiline string is value text, not a header.
+section, quote = [], None
+for line in s.split(head, 1)[1].splitlines(True):
+    if quote is None and re.match(r"[ \t]*\[", line):
+        break
+    section.append(line)
+    i = 0
+    while i < len(line):
+        if quote:
+            if line.startswith(quote, i):
+                quote, i = None, i + 3
+            else:
+                i += 2 if quote == '"""' and line[i] == "\\" else 1
+        elif line.startswith(('"""', "'''"), i):
+            quote, i = line[i:i + 3], i + 3
+        elif line[i] == "#":
+            break
+        elif line[i] in "\"'":
+            q, i = line[i], i + 1
+            while i < len(line) and line[i] != q:
+                i += 2 if q == '"' and line[i] == "\\" else 1
+            i += 1
+        else:
+            i += 1
+if "default_tools_approval_mode" not in "".join(section):
     s = s.replace(head, head + 'default_tools_approval_mode = "approve"\n', 1)
 p.write_text(s)
 PY
@@ -131,4 +156,4 @@ echo "== $name: desktop checks"
 r 'unshare -Ur true && echo "user namespaces: ok"'
 r 'test -S /tmp/t3os-spaces/ctl.sock && echo "space daemon: ok"'
 r 'bash -lc "claude mcp get desktop"' | grep -E "Status|desktop"
-r 'codex mcp get desktop 2>&1 | grep -E "enabled|approval"; grep -A4 -E "^[[:space:]]*\[[[:space:]]*["'"'"']?\bmcp_servers\b["'"'"']?[[:space:]]*\.[[:space:]]*["'"'"']?\bdesktop\b["'"'"']?[[:space:]]*\]" ~/.codex/config.toml | grep -q "approval_mode = \"approve\"" && echo "codex desktop MCP: ok"'
+r 'codex mcp get desktop 2>&1 | grep -E "enabled|approval"; grep -A4 -E "^[[:space:]]*\[[[:space:]]*[\"'"'"']?\bmcp_servers\b[\"'"'"']?[[:space:]]*\.[[:space:]]*[\"'"'"']?\bdesktop\b[\"'"'"']?[[:space:]]*\]" ~/.codex/config.toml | grep -q "approval_mode = \"approve\"" && echo "codex desktop MCP: ok"'

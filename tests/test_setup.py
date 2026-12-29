@@ -497,6 +497,50 @@ tar() { :; }
                 self.assertIn(header, text)
                 self.assertIn(("\n  " if header else "\n") + new, text)
 
+    def test_codex_approval_scan_section_bounds(self):
+        writer = (STICK / "desktop.sh").read_text().split("r 'python3 -' <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        cases = (
+            # A bracket line inside a multiline string is not the next table,
+            # so the approval key after it is found, not duplicated.
+            ('[mcp_servers.desktop]\ncommand = "/usr/bin/python3"\n'
+             'env = { NOTE = """example:\n  [section]\n""" }\n'
+             'default_tools_approval_mode = "approve"\n', 1),
+            # An indented next table still ends the desktop section, so the
+            # other server's approval does not count for desktop.
+            ('[mcp_servers."desktop"]\ncommand = "/usr/bin/python3"\n'
+             '  [mcp_servers.other]\ndefault_tools_approval_mode = "approve"\n', 2),
+        )
+        for config_text, approvals in cases:
+            with self.subTest(config=config_text), tempfile.TemporaryDirectory() as home:
+                config = Path(home) / ".codex/config.toml"
+                config.parent.mkdir()
+                config.write_text(config_text)
+                for _ in range(2):
+                    subprocess.run([sys.executable, "-c", writer], env={"HOME": home}, check=True)
+                text = config.read_text()
+                self.assertEqual(text.count('default_tools_approval_mode = "approve"'), approvals, text)
+                if sys.version_info >= (3, 11):
+                    import tomllib
+                    self.assertEqual(tomllib.loads(text)["mcp_servers"]["desktop"]
+                                     ["default_tools_approval_mode"], "approve")
+
+    def test_codex_self_check_command_parses_on_the_box(self):
+        # The check runs through r, so the argument ssh receives must parse
+        # as shell on the box, not only in this script.
+        line = next(l for l in (STICK / "desktop.sh").read_text().splitlines()
+                    if "codex desktop MCP" in l)
+        probe = "r() { printf '%s\\n' \"$1\"; }\n" + line + "\n"
+        sent = subprocess.run(["bash", "-c", probe], text=True, capture_output=True, check=True).stdout
+        subprocess.run(["bash", "-n"], input=sent, text=True, capture_output=True, check=True)
+        with tempfile.TemporaryDirectory() as home:
+            config = Path(home) / ".codex/config.toml"
+            config.parent.mkdir()
+            for header, ok in (('[mcp_servers."desktop"]', True), ("[mcp_servers.desktop-]", False)):
+                config.write_text(header + '\ndefault_tools_approval_mode = "approve"\n')
+                result = subprocess.run(["bash", "-c", "codex() { echo approval; }\n" + sent],
+                                        env={**os.environ, "HOME": home}, text=True, capture_output=True)
+                self.assertEqual("codex desktop MCP: ok" in result.stdout, ok, result.stdout + result.stderr)
+
 
 class GitHubSetupTests(unittest.TestCase):
     def test_existing_signing_key_is_not_readded_under_pipefail(self):
