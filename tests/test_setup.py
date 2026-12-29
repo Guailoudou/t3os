@@ -509,6 +509,10 @@ tar() { :; }
             # other server's approval does not count for desktop.
             ('[mcp_servers."desktop"]\ncommand = "/usr/bin/python3"\n'
              '  [mcp_servers.other]\ndefault_tools_approval_mode = "approve"\n', 2),
+            # The approval key named inside a multiline string is not an
+            # assignment, so the real one is still inserted.
+            ('[mcp_servers.desktop]\ncommand = "/usr/bin/python3"\n'
+             'env = { NOTE = """example:\n[section]\ndefault_tools_approval_mode\n""" }\n', 1),
         )
         for config_text, approvals in cases:
             with self.subTest(config=config_text), tempfile.TemporaryDirectory() as home:
@@ -524,22 +528,48 @@ tar() { :; }
                     self.assertEqual(tomllib.loads(text)["mcp_servers"]["desktop"]
                                      ["default_tools_approval_mode"], "approve")
 
-    def test_codex_self_check_command_parses_on_the_box(self):
-        # The check runs through r, so the argument ssh receives must parse
-        # as shell on the box, not only in this script.
-        line = next(l for l in (STICK / "desktop.sh").read_text().splitlines()
-                    if "codex desktop MCP" in l)
-        probe = "r() { printf '%s\\n' \"$1\"; }\n" + line + "\n"
-        sent = subprocess.run(["bash", "-c", probe], text=True, capture_output=True, check=True).stdout
-        subprocess.run(["bash", "-n"], input=sent, text=True, capture_output=True, check=True)
+    def test_codex_header_inside_multiline_string_is_not_a_table(self):
+        writer = (STICK / "desktop.sh").read_text().split("r 'python3 -' <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        note = '[other]\nnote = """example:\n[mcp_servers.desktop]\n"""\n'
         with tempfile.TemporaryDirectory() as home:
             config = Path(home) / ".codex/config.toml"
             config.parent.mkdir()
-            for header, ok in (('[mcp_servers."desktop"]', True), ("[mcp_servers.desktop-]", False)):
-                config.write_text(header + '\ndefault_tools_approval_mode = "approve"\n')
-                result = subprocess.run(["bash", "-c", "codex() { echo approval; }\n" + sent],
-                                        env={**os.environ, "HOME": home}, text=True, capture_output=True)
-                self.assertEqual("codex desktop MCP: ok" in result.stdout, ok, result.stdout + result.stderr)
+            config.write_text(note)
+            for _ in range(2):
+                subprocess.run([sys.executable, "-c", writer], env={"HOME": home}, check=True)
+            text = config.read_text()
+            self.assertIn(note, text)
+            if sys.version_info >= (3, 11):
+                import tomllib
+                parsed = tomllib.loads(text)
+                self.assertEqual(parsed["other"]["note"], "example:\n[mcp_servers.desktop]\n")
+                self.assertEqual(parsed["mcp_servers"]["desktop"]
+                                 ["default_tools_approval_mode"], "approve")
+
+    def test_codex_self_check_reads_only_the_desktop_table(self):
+        # The check is the second python heredoc sent through r. It parses
+        # the config, so another server's approval cannot stand in for the
+        # desktop one, and the desktop assignment may sit any lines down.
+        check = (STICK / "desktop.sh").read_text().split("r 'python3 -' <<'PY'\n")[2].rsplit("\nPY", 1)[0]
+        cases = (
+            ('[mcp_servers."desktop"]\ndefault_tools_approval_mode = "approve"\n', True),
+            ('[mcp_servers.desktop-]\ndefault_tools_approval_mode = "approve"\n', False),
+            ('[mcp_servers.desktop]\ndefault_tools_approval_mode = "prompt"\n'
+             '[mcp_servers.other]\ndefault_tools_approval_mode = "approve"\n', False),
+            ('[mcp_servers.desktop]\na = 1\nb = 2\nc = 3\nd = 4\n'
+             'default_tools_approval_mode = "approve"\n', True),
+        )
+        with tempfile.TemporaryDirectory() as home:
+            config = Path(home) / ".codex/config.toml"
+            config.parent.mkdir()
+            for config_text, ok in cases:
+                with self.subTest(config=config_text):
+                    config.write_text(config_text)
+                    result = subprocess.run([sys.executable, "-c", check],
+                                            env={**os.environ, "HOME": home},
+                                            text=True, capture_output=True)
+                    self.assertEqual("codex desktop MCP: ok" in result.stdout, ok,
+                                     result.stdout + result.stderr)
 
 
 class GitHubSetupTests(unittest.TestCase):
