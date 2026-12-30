@@ -104,24 +104,28 @@ r 'bash -lc "claude mcp remove --scope user desktop >/dev/null 2>&1; claude mcp 
 # desktop calls failed. The tools only touch the session's own screen, so
 # approve them without asking.
 r 'python3 -' <<'PY'
-import re, tomllib
+import re, sys, tomllib
 from pathlib import Path
 p = Path.home() / ".codex/config.toml"
 p.parent.mkdir(exist_ok=True)
-s = p.read_text() if p.exists() else ""
-head = "[mcp_servers.desktop]\n"
+old = p.read_text() if p.exists() else ""
+s = old.rstrip("\n") + "\n"
 # TOML also reads [mcp_servers . "desktop"] as this table. Write the plain name, which the doctor looks for too.
-s = re.sub(r"""^([ \t]*)\[\s*(["']?)mcp_servers\2\s*\.\s*(["']?)desktop\3\s*\]""", r"\1[mcp_servers.desktop]", s, flags=re.M)
+s = re.sub(r"""^([ \t]*)\[[ \t]*(["']?)mcp_servers\2[ \t]*\.[ \t]*(["']?)desktop\3[ \t]*\]""", r"\1[mcp_servers.desktop]", s, flags=re.M)
 # The header can have spaces before it and a comment after it. A second table makes the file unreadable for Codex.
-if found := re.search(r"^[ \t]*\[mcp_servers\.desktop\][ \t]*(#.*)?\n", s, re.M):
-    head = found.group()
-else:
-    s = s.rstrip("\n") + "\n\n" + head + 'command = "/usr/bin/python3"\n' \
-        'args = ["/usr/local/lib/t3os/desktop_mcp.py"]\n'
+header = re.compile(r"^[ \t]*\[mcp_servers\.desktop\][ \t]*(#.*)?\n", re.M)
+if not header.search(s):
+    s += '\n[mcp_servers.desktop]\ncommand = "/usr/bin/python3"\nargs = ["/usr/local/lib/t3os/desktop_mcp.py"]\n'
 s = re.sub(r'^([ \t]*)command = "/opt/t3os/desktop-mcp/bin/python"', r'\1command = "/usr/bin/python3"', s, flags=re.M)
-# This stops, and keeps the old file, if Codex could not read the new one.
 if "default_tools_approval_mode" not in tomllib.loads(s)["mcp_servers"]["desktop"]:
-    s = s.replace(head, head + 'default_tools_approval_mode = "approve"\n', 1)
+    s = header.sub(lambda found: found[0] + 'default_tools_approval_mode = "approve"\n', s, count=1)
+def split(text):
+    config = tomllib.loads(text)
+    servers = config.pop("mcp_servers", {})
+    return servers.pop("desktop", {}), servers, config
+# A header in a long text can mislead the lines above. So save only if no other setting changed.
+if split(s)[1:] != split(old)[1:] or "default_tools_approval_mode" not in split(s)[0]:
+    sys.exit(f'{p} is unusual, so it stays as it is. Add default_tools_approval_mode = "approve" to its desktop server')
 p.write_text(s)
 PY
 

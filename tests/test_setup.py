@@ -534,9 +534,23 @@ tar() { :; }
                 config.write_text(f"[mcp_servers.desktop]\n  [mcp_servers.x]\n  {key}\n")
                 subprocess.run([sys.executable, "-c", writer], env={"HOME": home}, check=True)
                 self.assertEqual(config.read_text().count(key), 2)
+        # Only the desktop server gets the setting, also after a comment with its name, and at the end of the file.
+        for text in (f'[mcp_servers.x]\n{key.replace("approve", "ask")}\n# [mcp_servers.desktop]\n[mcp_servers."desktop"]\ncommand = "y"\n',
+                     '[mcp_servers.x]\n# [mcp_servers.desktop]\n', 'model = "m"\n[mcp_servers.desktop.env]\nA = "1"\n[mcp_servers.desktop]'):
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as home:
+                config = Path(home) / ".codex/config.toml"
+                config.parent.mkdir()
+                config.write_text(text)
+                subprocess.run([sys.executable, "-c", writer], env={"HOME": home}, check=True)
+                before, after = tomllib.loads(text), tomllib.loads(config.read_text())
+                self.assertEqual(after["mcp_servers"].pop("desktop")["default_tools_approval_mode"], "approve")
+                before["mcp_servers"].pop("desktop", None)
+                self.assertEqual(after, before)
         # Codex could not read these after the change, so they stay as they are.
         for text in ('[mcp_servers]\ndesktop = { command = "x" }\n', '[mcp_servers.desktop]\n[mcp_servers."desktop"]\n',
-                     'instructions = """\n[mcp_servers.desktop]\n"""\n'):
+                     'instructions = """\n[mcp_servers.desktop]\n"""\n',
+                     'instructions = """\n[mcp_servers.desktop]\n"""\n[mcp_servers.desktop]\ncommand = "x"\n',
+                     'instructions = """\n[mcp_servers."desktop"]\n"""\n[mcp_servers.desktop]\n' + key + "\n"):
             with self.subTest(text=text), tempfile.TemporaryDirectory() as home:
                 config = Path(home) / ".codex/config.toml"
                 config.parent.mkdir()
