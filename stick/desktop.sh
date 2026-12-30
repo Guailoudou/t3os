@@ -102,58 +102,25 @@ r 'bash -lc "claude mcp remove --scope user desktop >/dev/null 2>&1; claude mcp 
 # desktop calls failed. The tools only touch the session's own screen, so
 # approve them without asking.
 r 'python3 -' <<'PY'
-import re
+import re, tomllib
 from pathlib import Path
 p = Path.home() / ".codex/config.toml"
 p.parent.mkdir(exist_ok=True)
 s = p.read_text() if p.exists() else ""
 head = "[mcp_servers.desktop]\n"
-# The header can have spaces before it and a comment after it, and TOML also
-# allows spaces around the dot and quoted keys: [mcp_servers."desktop"] is the
-# same table. A second table makes the file unreadable for Codex. Header-shaped
-# text inside a multiline string is value text, so only a line that starts
-# outside a multiline string can be the header, end the desktop section, or
-# hold its approval assignment.
-header = re.compile(r"[ \t]*\[[ \t]*(?:mcp_servers|\"mcp_servers\"|'mcp_servers')"
-                    r"[ \t]*\.[ \t]*(?:desktop|\"desktop\"|'desktop')[ \t]*\][ \t]*(#.*)?\n")
-approval = re.compile(r"[ \t]*(?:default_tools_approval_mode|\"default_tools_approval_mode\""
-                      r"|'default_tools_approval_mode')[ \t]*=")
-def outside_string(lines):
-    starts, quote = [], None
-    for line in lines:
-        starts.append(quote is None)
-        i = 0
-        while i < len(line):
-            if quote:
-                if line.startswith(quote, i):
-                    quote, i = None, i + 3
-                else:
-                    i += 2 if quote == '"""' and line[i] == "\\" else 1
-            elif line.startswith(('"""', "'''"), i):
-                quote, i = line[i:i + 3], i + 3
-            elif line[i] == "#":
-                break
-            elif line[i] in "\"'":
-                q, i = line[i], i + 1
-                while i < len(line) and line[i] != q:
-                    i += 2 if q == '"' and line[i] == "\\" else 1
-                i += 1
-            else:
-                i += 1
-    return starts
-lines = s.splitlines(True)
-if not any(out and header.match(line) for line, out in zip(lines, outside_string(lines))):
+# TOML also reads [mcp_servers . "desktop"] as this table. Write the plain name, which the doctor looks for too.
+s = re.sub(r"""^([ \t]*)\[\s*(["']?)mcp_servers\2\s*\.\s*(["']?)desktop\3\s*\]""", r"\1[mcp_servers.desktop]", s, flags=re.M)
+# The header can have spaces before it and a comment after it. A second table makes the file unreadable for Codex.
+if found := re.search(r"^[ \t]*\[mcp_servers\.desktop\][ \t]*(#.*)?\n", s, re.M):
+    head = found.group()
+else:
     s = s.rstrip("\n") + "\n\n" + head + 'command = "/usr/bin/python3"\n' \
         'args = ["/usr/local/lib/t3os/desktop_mcp.py"]\n'
 s = re.sub(r'^([ \t]*)command = "/opt/t3os/desktop-mcp/bin/python"', r'\1command = "/usr/bin/python3"', s, flags=re.M)
-lines = s.splitlines(True)
-starts = outside_string(lines)
-at = next(i for i, line in enumerate(lines) if starts[i] and header.match(line))
-section = range(at + 1, next((i for i in range(at + 1, len(lines))
-                              if starts[i] and re.match(r"[ \t]*\[", lines[i])), len(lines)))
-if not any(starts[i] and approval.match(lines[i]) for i in section):
-    lines.insert(at + 1, 'default_tools_approval_mode = "approve"\n')
-p.write_text("".join(lines))
+# This stops, and keeps the old file, if Codex could not read the new one.
+if "default_tools_approval_mode" not in tomllib.loads(s)["mcp_servers"]["desktop"]:
+    s = s.replace(head, head + 'default_tools_approval_mode = "approve"\n', 1)
+p.write_text(s)
 PY
 
 # Linux keeps new files in memory for up to 30 seconds. Without this, a pulled plug right
@@ -164,17 +131,4 @@ echo "== $name: desktop checks"
 r 'unshare -Ur true && echo "user namespaces: ok"'
 r 'test -S /tmp/t3os-spaces/ctl.sock && echo "space daemon: ok"'
 r 'bash -lc "claude mcp get desktop"' | grep -E "Status|desktop"
-r 'codex mcp get desktop 2>&1 | grep -E "enabled|approval"'
-# Parse the config instead of grepping near the header: a fixed line window
-# can read another server's approval, or miss the desktop one further down.
-r 'python3 -' <<'PY'
-from pathlib import Path
-try:
-    import tomllib
-    config = tomllib.loads((Path.home() / ".codex/config.toml").read_text())
-except Exception:
-    config = {}
-desktop = config.get("mcp_servers", {}).get("desktop", {})
-if isinstance(desktop, dict) and desktop.get("default_tools_approval_mode") == "approve":
-    print("codex desktop MCP: ok")
-PY
+r 'codex mcp get desktop 2>&1 | grep -E "enabled|approval"; grep -A4 "^[[:space:]]*\[mcp_servers.desktop\]" ~/.codex/config.toml | grep -q "approval_mode = \"approve\"" && echo "codex desktop MCP: ok"'

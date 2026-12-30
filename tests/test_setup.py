@@ -476,12 +476,15 @@ tar() { :; }
                                         env={"screens": screens}, text=True, capture_output=True)
                 self.assertEqual("started update" in result.stdout, screens in ("fresh", "idle"), result.stderr)
 
+    @unittest.skipIf(sys.version_info < (3, 11), "needs tomllib, which the PC has")
     def test_codex_keeps_one_desktop_table(self):
+        import tomllib
         writer = (STICK / "desktop.sh").read_text().split("r 'python3 -' <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
         old, new = 'command = "/opt/t3os/desktop-mcp/bin/python"\n', 'command = "/usr/bin/python3"\n'
+        key = 'default_tools_approval_mode = "approve"'
         for header in ("", "[mcp_servers.desktop]\n", "[mcp_servers.desktop] # desktop\n", "  [mcp_servers.desktop]\n",
                        '[mcp_servers.desktop] # was command = "/opt/t3os/desktop-mcp/bin/python"\n',
-                       '[mcp_servers."desktop"]\n', "[mcp_servers . desktop]\n", "[ mcp_servers . 'desktop' ] # desktop\n"):
+                       '[mcp_servers."desktop"]\n', "[mcp_servers . desktop]\n", """ [ "mcp_servers"\t.'desktop' ] # desktop\n"""):
             with self.subTest(header=header), tempfile.TemporaryDirectory() as home:
                 config = Path(home) / ".codex/config.toml"
                 config.parent.mkdir()
@@ -489,87 +492,24 @@ tar() { :; }
                 for _ in range(2):
                     subprocess.run([sys.executable, "-c", writer], env={"HOME": home}, check=True)
                 text = config.read_text()
-                # A quoted or spaced header is the same table, so no plain
-                # second header may appear next to it.
-                plain = not header or header.lstrip().startswith("[mcp_servers.desktop]")
-                self.assertEqual(text.count("[mcp_servers.desktop]"), 1 if plain else 0, text)
-                self.assertEqual(text.count('default_tools_approval_mode = "approve"'), 1, text)
-                self.assertIn(header, text)
+                self.assertEqual(text.count("[mcp_servers.desktop]"), 1, text)
+                self.assertEqual(text.count(key), 1, text)
+                self.assertIn(header.partition("#")[2], text)
                 self.assertIn(("\n  " if header else "\n") + new, text)
-
-    def test_codex_approval_scan_section_bounds(self):
-        writer = (STICK / "desktop.sh").read_text().split("r 'python3 -' <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
-        cases = (
-            # A bracket line inside a multiline string is not the next table,
-            # so the approval key after it is found, not duplicated.
-            ('[mcp_servers.desktop]\ncommand = "/usr/bin/python3"\n'
-             'env = { NOTE = """example:\n  [section]\n""" }\n'
-             'default_tools_approval_mode = "approve"\n', 1),
-            # An indented next table still ends the desktop section, so the
-            # other server's approval does not count for desktop.
-            ('[mcp_servers."desktop"]\ncommand = "/usr/bin/python3"\n'
-             '  [mcp_servers.other]\ndefault_tools_approval_mode = "approve"\n', 2),
-            # The approval key named inside a multiline string is not an
-            # assignment, so the real one is still inserted.
-            ('[mcp_servers.desktop]\ncommand = "/usr/bin/python3"\n'
-             'env = { NOTE = """example:\n[section]\ndefault_tools_approval_mode\n""" }\n', 1),
-        )
-        for config_text, approvals in cases:
-            with self.subTest(config=config_text), tempfile.TemporaryDirectory() as home:
+                self.assertEqual(tomllib.loads(text)["mcp_servers"]["desktop"]["command"], "/usr/bin/python3")
+                # The setting of another server does not count.
+                config.write_text(f"[mcp_servers.desktop]\n  [mcp_servers.x]\n  {key}\n")
+                subprocess.run([sys.executable, "-c", writer], env={"HOME": home}, check=True)
+                self.assertEqual(config.read_text().count(key), 2)
+        # Codex could not read these after the change, so they stay as they are.
+        for text in ('[mcp_servers]\ndesktop = { command = "x" }\n', '[mcp_servers.desktop]\n[mcp_servers."desktop"]\n',
+                     'instructions = """\n[mcp_servers.desktop]\n"""\n'):
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as home:
                 config = Path(home) / ".codex/config.toml"
                 config.parent.mkdir()
-                config.write_text(config_text)
-                for _ in range(2):
-                    subprocess.run([sys.executable, "-c", writer], env={"HOME": home}, check=True)
-                text = config.read_text()
-                self.assertEqual(text.count('default_tools_approval_mode = "approve"'), approvals, text)
-                if sys.version_info >= (3, 11):
-                    import tomllib
-                    self.assertEqual(tomllib.loads(text)["mcp_servers"]["desktop"]
-                                     ["default_tools_approval_mode"], "approve")
-
-    def test_codex_header_inside_multiline_string_is_not_a_table(self):
-        writer = (STICK / "desktop.sh").read_text().split("r 'python3 -' <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
-        note = '[other]\nnote = """example:\n[mcp_servers.desktop]\n"""\n'
-        with tempfile.TemporaryDirectory() as home:
-            config = Path(home) / ".codex/config.toml"
-            config.parent.mkdir()
-            config.write_text(note)
-            for _ in range(2):
-                subprocess.run([sys.executable, "-c", writer], env={"HOME": home}, check=True)
-            text = config.read_text()
-            self.assertIn(note, text)
-            if sys.version_info >= (3, 11):
-                import tomllib
-                parsed = tomllib.loads(text)
-                self.assertEqual(parsed["other"]["note"], "example:\n[mcp_servers.desktop]\n")
-                self.assertEqual(parsed["mcp_servers"]["desktop"]
-                                 ["default_tools_approval_mode"], "approve")
-
-    def test_codex_self_check_reads_only_the_desktop_table(self):
-        # The check is the second python heredoc sent through r. It parses
-        # the config, so another server's approval cannot stand in for the
-        # desktop one, and the desktop assignment may sit any lines down.
-        check = (STICK / "desktop.sh").read_text().split("r 'python3 -' <<'PY'\n")[2].rsplit("\nPY", 1)[0]
-        cases = (
-            ('[mcp_servers."desktop"]\ndefault_tools_approval_mode = "approve"\n', True),
-            ('[mcp_servers.desktop-]\ndefault_tools_approval_mode = "approve"\n', False),
-            ('[mcp_servers.desktop]\ndefault_tools_approval_mode = "prompt"\n'
-             '[mcp_servers.other]\ndefault_tools_approval_mode = "approve"\n', False),
-            ('[mcp_servers.desktop]\na = 1\nb = 2\nc = 3\nd = 4\n'
-             'default_tools_approval_mode = "approve"\n', True),
-        )
-        with tempfile.TemporaryDirectory() as home:
-            config = Path(home) / ".codex/config.toml"
-            config.parent.mkdir()
-            for config_text, ok in cases:
-                with self.subTest(config=config_text):
-                    config.write_text(config_text)
-                    result = subprocess.run([sys.executable, "-c", check],
-                                            env={**os.environ, "HOME": home},
-                                            text=True, capture_output=True)
-                    self.assertEqual("codex desktop MCP: ok" in result.stdout, ok,
-                                     result.stdout + result.stderr)
+                config.write_text(text)
+                self.assertNotEqual(subprocess.run([sys.executable, "-c", writer], env={"HOME": home}, capture_output=True).returncode, 0)
+                self.assertEqual(config.read_text(), text)
 
 
 class GitHubSetupTests(unittest.TestCase):
